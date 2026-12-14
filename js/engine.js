@@ -5,7 +5,7 @@
 (function (global) {
   'use strict';
 
-  const { FIRST_NAMES, SURNAMES, WORD_SURNAMES, BIG_SURNAMES, TITLE_ABBR, HISTORIC_TITLES, COMMON_WORDS, FAMOUS, PLACES, COMMON_WORD_NAMES, NOT_NAMES, HONORIFICS, ADJECTIVES, CREATURES } = global.FNames;
+  const { DICT, PROPER_NOUNS, ACRONYMS, FIRST_NAMES, SURNAMES, WORD_SURNAMES, BIG_SURNAMES, TITLE_ABBR, HISTORIC_TITLES, COMMON_WORDS, FAMOUS, PLACES, COMMON_WORD_NAMES, NOT_NAMES, HONORIFICS, ADJECTIVES, CREATURES } = global.FNames;
 
   // ---------- text helpers ----------
 
@@ -35,19 +35,52 @@
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
+  // Names are matched without accents and without invisible characters, so "José" in a class list
+  // matches "Jose", a decomposed "Jose\u0301" (macOS file names, PDFs), and a name with a soft hyphen or
+  // zero-width space inside it (Word and web pastes).
+  const DROP = /[\p{M}\u00AD\u200B-\u200D\u2060\uFEFF]/gu;
+  const LETTER_FOLD = { 'ł': 'l', 'Ł': 'L', 'ø': 'o', 'Ø': 'O', 'đ': 'd', 'Đ': 'D', 'ı': 'i', 'ð': 'd', 'Ð': 'D' };
+  const foldChar = (c) => LETTER_FOLD[c] || c;
+  const foldPlain = (s) => (/^[\x00-\x7f]*$/.test(s) ? s : String(s).normalize('NFD').replace(DROP, '').replace(/[łŁøØđĐıðÐ]/g, foldChar));
+
+  /** Folded copy of str plus, for each folded UTF-16 unit, where it starts and ends in the original. */
+  function foldWithMap(str) {
+    let out = '';
+    const os = [], oe = [];
+    let i = 0;
+    for (const ch of str) {
+      const len = ch.length;
+      const base = foldPlain(ch);
+      if (!base) { if (oe.length) oe[oe.length - 1] = i + len; }
+      else for (let k = 0; k < base.length; k++) { out += base[k]; os.push(i); oe.push(i + len); }
+      i += len;
+    }
+    return { s: out, os, oe };
+  }
+
   // Turn a literal like "O'Brien  Mary-Kate" into a pattern tolerant of curly quotes,
   // non-breaking spaces, and different hyphens (all common in Word documents).
+  const WRAPPED = /(?<=\p{L})[\-\u00AD\u2010\u2011][ \t]*\r?\n[ \t]*(?=\p{L})/gu; // the line wrap flexPattern allows inside a long word
   function flexPattern(literal) {
-    return tidy(literal)
+    const t = tidy(literal);
+    // PDFs and printed text wrap long names at a hyphen: "Chukwue-" / "meka". Allow that inside words of 6+ letters.
+    const wrap = '(?:[\\-\\u00AD\\u2010\\u2011][ \\t]*\\r?\\n[ \\t]*)?';
+    const isL = (c) => /[\p{L}]/u.test(c || '');
+    return t
       .split('')
-      .map((ch) => {
-        if (ch === ' ') return '[\\s\\u00A0\\u2007\\u202F]+';
-        if (ch === "'") return "['\\u2018\\u2019\\u02BC]";
-        if (ch === '-') return '[-\\u2010\\u2011\\u2012\\u2013]';
-        return escapeRe(ch);
+      .map((ch, i) => {
+        let pat;
+        if (ch === ' ') pat = '[\\s\\u00A0\\u2007\\u202F]+';
+        else if (ch === "'") pat = "['\\u2018\\u2019\\u02BC]";
+        else if (ch === '-') pat = '[-\\u2010\\u2011\\u2012\\u2013]';
+        else pat = escapeRe(ch);
+        return pat + (isL(ch) && isL(t[i + 1]) && wordLen(t, i) >= 6 && posInWord(t, i) >= 3 && wordLen(t, i) - posInWord(t, i) >= 3 ? wrap : '');
       })
       .join('');
   }
+  // length of the letter run around index i, and how many letters of it are at or before i
+  function wordLen(t, i) { let a = i, b = i; while (a > 0 && /\p{L}/u.test(t[a - 1])) a--; while (b < t.length - 1 && /\p{L}/u.test(t[b + 1])) b++; return b - a + 1; }
+  function posInWord(t, i) { let a = i; while (a > 0 && /\p{L}/u.test(t[a - 1])) a--; return i - a + 1; }
 
   // ---------- Matcher: one compiled regex for many find-and-replace rules ----------
 
@@ -60,12 +93,12 @@
       this.lookup = new Map();
       for (const r of rules) {
         if (!r.find || !tidy(r.find)) continue;
-        const k = norm(r.find);
+        const k = norm(foldPlain(r.find));
         if (!this.lookup.has(k)) this.lookup.set(k, r);
       }
-      const finds = [...this.lookup.values()].map((r) => r.find).sort((a, b) => b.length - a.length);
+      const finds = [...this.lookup.values()].map((r) => foldPlain(r.find)).sort((a, b) => b.length - a.length);
       this.re = finds.length
-        ? new RegExp('(?<![\\p{L}\\p{M}\\p{N}_@])(?<![\\p{L}\\p{N}]\\.)(?:' + finds.map(flexPattern).join('|') + ')(?![\\p{L}\\p{M}\\p{N}_]|@|\\.[\\p{L}\\p{N}])', 'giu')
+        ? new RegExp('(?<![\\p{L}\\p{M}\\p{N}@])(?:' + finds.map(flexPattern).join('|') + ')(?![\\p{L}\\p{M}\\p{N}]|@|[.+_\\-][\\p{L}\\p{N}._+\\-]*@)', 'giu')
         : null;
     }
 
@@ -76,18 +109,23 @@
       const out = [];
       if (!this.re || !str) return out;
       const re = this.re;
+      const f = /^[\x00-\x7f]*$/.test(str) ? null : foldWithMap(str);
+      const hay = f ? f.s : str;
       re.lastIndex = 0;
       let m;
-      while ((m = re.exec(str))) {
-        const hit = m[0];
-        const rule = this.lookup.get(norm(hit));
+      while ((m = re.exec(hay))) {
+        const folded = m[0];
+        const start = f ? f.os[m.index] : m.index;
+        const end = f ? f.oe[m.index + folded.length - 1] : m.index + folded.length;
+        const hit = f ? str.slice(start, end) : folded;
+        const rule = this.lookup.get(norm(folded.replace(WRAPPED, '')));
         if (!rule || (rule.careful && !isCap(hit))) {
           re.lastIndex = m.index + 1;
           continue;
         }
         let text = rule.replace;
         if (hit.length > 1 && isUpper(hit) && /\p{L}{2}/u.test(hit)) text = text.toUpperCase();
-        out.push({ start: m.index, end: m.index + hit.length, text, rule });
+        out.push({ start, end, text, rule });
       }
       return out;
     }
@@ -161,7 +199,7 @@
 
   /** True for words that are surnames and not (also) first names: "Ramirez", "Johnson", "Smith-Jones". */
   function isSurnameWord(w) {
-    const l = String(w).toLowerCase();
+    const l = foldPlain(String(w).toLowerCase());
     if (FIRST_NAMES.has(l)) return false;
     if (SURNAMES.has(l)) return true;
     return l.includes('-') && l.split('-').every((x) => SURNAMES.has(x));
@@ -199,16 +237,17 @@
       if (!parsed) return null;
       const p = { first: parsed.first || null, last: parsed.last || null, middles: parsed.middles || [], nick: parsed.nick || null, ...extra };
       if (!p.first && !p.last) return null;
-      if (p.first && NOT_NAMES.has(p.first.toLowerCase()) && !p.last) return null;
+      if (p.first && NOT_NAMES.has(p.first.toLowerCase()) && !p.last && !p.candidate) return null;
       const k = this.key(p);
       let cur = this.people.get(k);
       if (!cur) {
-        cur = { id: 'p' + ++personSeq, first: p.first, last: p.last, middles: [], nick: null, title: p.title || null, loneLast: !!p.loneLast, sources: new Set(), confidence, count: 0, contexts: [] };
+        cur = { id: 'p' + ++personSeq, first: p.first, last: p.last, middles: [], nick: null, title: p.title || null, loneLast: !!p.loneLast, sources: new Set(), confidence, count: 0, contexts: [], candidate: !!p.candidate };
         this.people.set(k, cur);
       }
       for (const m of p.middles) if (!cur.middles.some((x) => norm(x) === norm(m))) cur.middles.push(m);
       if (p.nick && !cur.nick) cur.nick = p.nick;
       if (!p.loneLast) cur.loneLast = false;
+      if (!p.candidate) cur.candidate = false;
       cur.sources.add(source);
       const rank = { high: 3, check: 2, maybe: 1 };
       if (rank[confidence] > rank[cur.confidence]) cur.confidence = confidence;
@@ -242,8 +281,8 @@
   const ID_RE = /(?<![\d\w\-\/.,])(?:[A-Z]{1,3}-?)?\d{6,10}(?![\d\w\-\/]|[.,]\d)/g;
 
   function isFirstNameWord(w) {
-    const l = w.toLowerCase();
-    if (FIRST_NAMES.has(l)) return true;
+    const l = foldPlain(w.toLowerCase());
+    if (FIRST_NAMES.has(l) || FIRST_NAMES.has(l.replace(/['’]/g, ''))) return true; // D'Andre, Ja'Marcus
     if (l.includes('-')) return l.split('-').some((x) => FIRST_NAMES.has(x)); // "Mary-Kate", "Emma-Lee"
     return false;
   }
@@ -398,7 +437,8 @@
       } else if (careful || PLACES.has(l)) {
         // "Boston Tea Party", "The Great Gatsby": a capitalized neighbor means a title, not a student
         const pv = tokens[i - 1], nx = tokens[i + 1];
-        const inTitle = (pv && plainGap(i) && isCap(pv.w) && !isSentenceStart(i - 1)) || (nx && plainGap(i + 1) && isCap(nx.w));
+        const inTitle = (pv && plainGap(i) && isCap(pv.w) && !isSentenceStart(i - 1)) || (nx && plainGap(i + 1) && isCap(nx.w)) ||
+          (nx && /^(?:of|and|the)$/.test(nx.w) && tokens[i + 2] && isCap(tokens[i + 2].w)); // "Bill of Rights"
         det.addPerson({ first: b, last: null }, 'text', isSentenceStart(i) || inTitle || PLACES.has(l) ? 'maybe' : 'check');
       } else {
         det.addPerson({ first: b, last: null }, 'text', 'high');
@@ -412,6 +452,167 @@
       det.addPerson({ first: f.split(' ')[0], last: l, middles: f.split(' ').slice(1) }, 'text', 'high');
     }
   }
+
+  // ---------- words we do not recognise ----------
+  //
+  // The name lists will never contain every name. So besides looking for known names, we look for
+  // words that are not ordinary English, not a known place or name, and shaped like a name:
+  // Capitalized or ALL CAPS anywhere, or lowercase when the position says "a person goes here".
+  // Each one is offered for review. In a clear name position ("Dear Jaxxon", "Jaxxon turned in") it is
+  // ticked ("check"); elsewhere it is listed unticked ("maybe").
+
+  const STEMS = [['s', ''], ['es', ''], ['ed', ''], ['ed', 'e'], ['ing', ''], ['ing', 'e'], ['ly', ''], ['ies', 'y'], ['ied', 'y'], ['d', '']]; // keep in sync with tools/build-names.py
+  const PREFIXES = ['un', 're', 'non', 'pre', 'dis', 'mis', 'over', 'under', 'out', 'anti', 'sub', 'super', 'inter', 'semi', 'co', 'de', 'en', 'im', 'in', 'ir', 'il', 'trans', 'multi', 'mid', 'post', 'self', 'counter', 'cross', 'micro', 'mini', 'bi', 'tri', 'up', 'down', 'fore'];
+  const WORD_SUFFIXES = ['er', 'ers', 'est', 'ness', 'ment', 'ments', 'ful', 'less', 'able', 'ible', 'ish', 'y', 'ic', 'al', 'ally', 'ize', 'ise', 'ity', 'ous', 'ive', 'ation', 'ations', 'or', 'ors', 'ist', 'ists', 'ism', 'hood', 'ship', 'wise', 'like'];
+
+  /** An ordinary English word, including simple plurals and -ed/-ing/-ly forms. */
+  function isWord(l, depth) {
+    if (DICT.has(l) || COMMON_WORDS.has(l)) return true;
+    for (const [a, b] of STEMS) {
+      if (l.length - a.length < 3 || !l.endsWith(a)) continue;
+      const stem = l.slice(0, -a.length);
+      if (DICT.has(stem + b)) return true;
+      if (!depth && isWord(stem + b, 1)) return true; // "goods": good is itself built from goo + d in the compact list
+      if ((a === 'ing' || a === 'ed') && /(.)\1$/.test(stem) && DICT.has(stem.slice(0, -1))) return true; // running, stopped
+    }
+    return false;
+  }
+  /** Looser: also words with a common prefix or suffix ("unprompted", "reteaching"). Used for lowercase words only. */
+  function isWordLoose(l) {
+    if (isWord(l)) return true;
+    for (const p of PREFIXES) if (l.startsWith(p) && l.length - p.length >= 4 && isWord(l.slice(p.length))) return true;
+    for (const x of WORD_SUFFIXES) if (l.endsWith(x) && l.length - x.length >= 4) { const st = l.slice(0, -x.length); if (isWord(st) || isWord(st + 'e')) return true; }
+    return false;
+  }
+
+  const split2 = (s) => s.trim().split(/\s+/);
+  const GREETING = new Set(split2('dear hi hello hey hiya howdy thanks thank congratulations congrats welcome goodbye bye sorry'));
+  const PREV_CUE = new Set(split2('to for with from by about of and or than like near beside after before between behind except plus ask asked tell told call called email emailed meet met help helped teach taught tutor tutored mr mrs ms dr miss mx contact see saw'));
+  const NEXT_WEAK = new Set(split2('was is has had did does will would can could should needs need needed may might must also always never still just not and or but then who says said asked wrote turned handed submitted missed forgot finished completed got earned received scored struggles participated improved works worked seems seemed shows showed stayed sat came left arrived'));
+  const STUDENT_NOUN = new Set(split2('essay paper work homework grade grades test quiz project draft report behavior attendance mother father mom dad mum parent parents guardian iep plan assignment assignments score scores reading writing progress effort participation folder notebook desk seat locker chromebook binder lab presentation thesis conclusion answers answer'));
+  const AFTER_STRONG = /^[  ]+(?:turned in|handed in|submitted|missed|forgot|finished|completed|asked|needs?|needed|earned|received|scored|struggles?|struggled|participated|improved|said|says|told|replied|explained|thinks|thought|feels|felt|wants|wanted|likes|liked|loves|knows|knew|understands|remembers|brought|brings|came|comes|goes|went|took|takes|gave|gives|tried|tries|helped|helps|missing|working|receives|gets|works|stays?|stayed|sits|sat|reads|writes|participates|continues|demonstrates|shows|showed|uses|appears|seems|enjoys|prefers|attends|attended|transferred|responds|responded|speaks|spoke|talks|talked|leaves|left|arrives|arrived|answers|answered|hands|turns|completes|has (?:missed|not|been|a|an|an IEP|met|made|shown|completed|improved|demonstrated|struggled|earned|received|achieved)|is an? (?:\d+(?:st|nd|rd|th)|\w+) grade|(?:was|is|were|are|has been|had been|will be|wasn't|isn't) (?:absent|late|tardy|sick|here|present|out|away|missing|excused|working|doing|struggling|talking|improving|a student|not)|did(?:n't| not)? (?:turn|hand|finish|complete|submit|do|bring)|got (?:a |an |the )?\d)/i;
+  const LABEL_BEFORE = /(?:^|[\n\t;|])[  ]*(?:student|student name|name|child|pupil|learner|parent|guardian|mother|father|mom|dad|son|daughter|partner|partners|teammate|classmate|author|presenter|attn|attention|cc|to|from|re|regarding|contact|signed|signature|prepared by|submitted by|reported by|present|absent|tardy|attendees|attending|members|group|with)[  ]*:[  ]*$/i;
+  const NOUN_BEFORE = /\b(?:my|our|his|her|their|your) (?:son|daughter|child|student|kid|boy|girl|grandson|granddaughter|nephew|niece|brother|sister|cousin|friend|classmate|partner)[ , ]*$|\b(?:student|classmate|partner|teammate|pupil|parent of|mother of|father of|guardian of|son of|daughter of)[ , ]*$/i;
+  const SIGNOFF = /(?:thanks|thank you|sincerely|regards|best|cheers|respectfully|yours|warmly|love|take care|best wishes|kind regards|many thanks|thank you so much|with appreciation|gratefully)[,!.]?[  ]*$/i;
+  const URLISH = /(?:https?:\/\/|www\.)\S+|[\w.%+\-]+@[\w.\-]+\.\w+|\b[\w\-]+\.(?:com|org|net|edu|gov|io|us|co)\b\S*/gi;
+  const INITIAL_CAP = /^\p{Lu}/u;
+
+  /** Strip a possessive or contraction ending: Jaxxon's -> Jaxxon, don't -> do. */
+  const stripEnding = (w) => w.replace(/['’](?:s|re|ve|ll|d|m)$/i, '').replace(/n['’]t$/i, '');
+
+  function partKnown(l) {
+    return l.length < 2 || isWord(l) || FIRST_NAMES.has(l) || SURNAMES.has(l) || PLACES.has(l) || PROPER_NOUNS.has(l) || NOT_NAMES.has(l) || ACRONYMS.has(l);
+  }
+
+  // D'Andre, Ja'Marcus, O'Shea, Ta'Nya: one or two letters, an apostrophe, then more letters
+  const APOS_NAME = /^\p{L}{1,2}['’]\p{L}{3,}$/u;
+  const APOS_WORDS = new Set(["o'clock", "ma'am", "y'all", "ne'er", "e'er", "o'er", "d'oeuvre", "n'est"]);
+
+  /** Is this capitalized (or ALL CAPS) token something none of our lists recognise? */
+  function unknownCapitalized(core) {
+    const lower = foldPlain(core).toLowerCase();
+    if (/^[ivxlcdm]+$/.test(lower) && isUpper(core)) return false; // roman numerals
+    if (!/['’\-]/.test(core)) return !partKnown(lower);
+    const parts = lower.split(/['’\-]+/).filter(Boolean);
+    // Ja'Marcus, D'Andre, O'Shea: a capital right after the apostrophe is name-shaped even if both halves are familiar
+    if (APOS_NAME.test(core) && !APOS_WORDS.has(lower)) return true;
+    return !parts.every(partKnown);
+  }
+  function unknownLower(core) {
+    const lower = foldPlain(core).toLowerCase();
+    if (APOS_NAME.test(lower) && !APOS_WORDS.has(lower)) return true;
+    return !lower.split(/['’\-]+/).filter(Boolean).every((x) => x.length < 3 || isWordLoose(x) || NOT_NAMES.has(x) || ACRONYMS.has(x));
+  }
+
+  const DETERMINERS = new Set(split2('the a an this that these those his her their its our my your every each some any no one'));
+  // Capitalized everyday words that are not names even when they stand alone in a sentence.
+  const NOT_NAME_CAPS = new Set(split2('i mom dad mother father mama papa mum grandma grandpa grandmother grandfather aunt uncle god lord everyone everybody someone somebody anyone anybody nobody none all both students kids children people parents class group team most many several few'));
+
+  /** Find unfamiliar name-shaped words in one paragraph. prevPara is the paragraph before it (for sign-offs). */
+  function scanUnknown(rawText, det, prevPara) {
+    const text = String(rawText).normalize('NFC').replace(URLISH, (m) => ' '.repeat(m.length));
+    const tokens = [];
+    let m;
+    WORD_RE.lastIndex = 0;
+    while ((m = WORD_RE.exec(text))) tokens.push({ w: m[0], s: m.index, e: m.index + m[0].length });
+    if (!tokens.length) return;
+    const lone = tokens.length === 1 && !/[\p{L}\p{N}]/u.test(text.slice(0, tokens[0].s) + text.slice(tokens[0].e));
+    const afterSignoff = !!prevPara && SIGNOFF.test(String(prevPara).trim()) && String(prevPara).trim().length < 40;
+    const info = tokens.map((t) => {
+      const core = stripEnding(t.w);
+      const lower = foldPlain(core).toLowerCase();
+      const upper = isUpper(core) && core.replace(/[^\p{L}]/gu, '').length >= 3;
+      const cap = INITIAL_CAP.test(core[0] || '');
+      return { core, lower, upper, cap, skip: core.length < 2 || (!cap && /\p{Lu}/u.test(core.slice(1))) || (cap && isUpper(core) && !upper) };
+    });
+    const mixedCase = /\p{Ll}/u.test(text); // an ALL CAPS word inside ordinary text stands out; a whole line of capitals does not
+    const startsSentence = tokens.map((t, i) => i === 0 || /[.!?:;\n"“(•]\s*$/.test(text.slice(tokens[i - 1].e, t.s)));
+    let lastStrong = -9;
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i], { core, lower, cap, skip } = info[i];
+      if (skip) continue;
+      const before = text.slice(0, t.s), after = text.slice(t.e);
+      const gapBefore = tokens[i - 1] ? text.slice(tokens[i - 1].e, t.s) : before;
+      const prevTok = tokens[i - 1] ? tokens[i - 1].w.toLowerCase() : '';
+      const nextTok = tokens[i + 1] ? tokens[i + 1].w.toLowerCase() : '';
+      const plainGapBefore = /^[  ]+$/.test(gapBefore);
+      const plainGapAfter = tokens[i + 1] && /^[  ]+$/.test(text.slice(t.e, tokens[i + 1].s));
+      const lineStart = !/\S/.test(before.replace(/^\s*(?:\d+[.)]\s*)?/, ''));
+      const sentenceStart = startsSentence[i];
+
+      // A clear "a person goes here" position
+      const possessive = /['’]s$/i.test(t.w) && STUDENT_NOUN.has(nextTok);
+      const gradeLine = lineStart && /^(?:\t| {2,}|\s*[:–-]\s*\d|\s+\d)/.test(after) && !/^\s+(?:1[5-9]|20)\d\d\b/.test(after);
+      const greeted = plainGapBefore && GREETING.has(prevTok);
+      const cue = greeted || LABEL_BEFORE.test(before) || NOUN_BEFORE.test(before) || AFTER_STRONG.test(after) || possessive;
+      const strong = cue || gradeLine || (lone && cap) || (afterSignoff && lineStart && cap) ||
+        (i - lastStrong <= 3 && (prevTok === 'and' || prevTok === '&' || /^,[  ]*(?:and[  ]+)?$/.test(gapBefore)) && cap);
+      const conf = strong ? 'check' : 'maybe';
+      const add = (parsed, c) => det.addPerson(parsed, 'text', c || conf, { candidate: true });
+
+      if (!cap) {
+        // lowercase: not an English word (with common endings) -> maybe a name typed in lowercase
+        if (core.length >= 3 && /^[\p{L}\p{M}]/u.test(core) && unknownLower(core)) { add({ first: core, last: null }); if (strong) lastStrong = i; }
+        continue;
+      }
+
+      const next = tokens[i + 1], nextInfo = info[i + 1];
+      const nextIsSurname = !!next && plainGapAfter && nextInfo.cap && !nextInfo.skip && ((SURNAMES.has(nextInfo.lower) && !WORD_SURNAMES.has(nextInfo.lower) && !NOT_NAMES.has(nextInfo.lower)) || unknownCapitalized(nextInfo.core));
+      const prevInfo = info[i - 1];
+      const lastFirst = !!prevInfo && prevInfo.cap && !prevInfo.skip && /^,[  ]{0,2}$/.test(gapBefore) && SURNAMES.has(prevInfo.lower) && !NOT_NAMES.has(prevInfo.lower) && !FIRST_NAMES.has(prevInfo.lower) && /^[  ]*(?:$|[\t\d.,;:|(\-–—]|[  ]{2,})/.test(after);
+
+      if (unknownCapitalized(core)) {
+        if (nextIsSurname) { add({ first: core, last: stripEnding(next.w) }); if (strong) lastStrong = i + 1; i++; continue; }
+        if (lastFirst) { add({ first: core, last: prevInfo.core }, conf); continue; }
+        add({ first: core, last: null });
+        if (strong) lastStrong = i;
+        continue;
+      }
+
+      // Known words and names. Known first names and surnames are handled by scanProse; here we only
+      // catch the ones that carry no signal there: everyday words used as names (Storm, Bishop) and
+      // first names that are also seasons or modal verbs (Summer, Will).
+      const isFirst = FIRST_NAMES.has(lower);
+      const wordLike = isWord(lower) || NOT_NAMES.has(lower);
+      if (!wordLike) continue;
+      if (PLACES.has(lower) || PROPER_NOUNS.has(lower) || ACRONYMS.has(lower) || NOT_NAMES_CAP(lower, isFirst) || (HONOR_RE.test(core) && !(cue && !(plainGapAfter && nextInfo.cap))) || NOT_NAME_CAPS.has(lower)) continue;
+      if ((/ly$/.test(lower) || /[^s]s$/.test(lower)) && !isFirst) continue;
+      const shouted = info[i].upper && mixedCase;
+      const isolated = !sentenceStart && !(plainGapBefore && info[i - 1] && info[i - 1].cap && !startsSentence[i - 1]) && !(plainGapAfter && nextInfo.cap) && !DETERMINERS.has(prevTok);
+      // a value after a comma or colon that ends the phrase: "Great thesis, Storm.", "Peer reviewer: Storm", "Group B: Storm, Ava"
+      const vocative = /^[,:][  ]*$/.test(gapBefore) && /^[  ]*(?:[.!?,;()]|$)/.test(after) && i !== 0;
+      if (lastFirst) { add({ first: core, last: prevInfo.core }, 'maybe'); continue; }
+      if (nextIsSurname && !sentenceStartFunctionWord(lower)) { add({ first: core, last: stripEnding(next.w) }, cue ? 'check' : 'maybe'); i++; continue; }
+      if (cue || (afterSignoff && lineStart) || gradeLine || isolated || vocative || shouted || (isFirst && strong)) {
+        add({ first: core, last: null }, isFirst && cue ? 'check' : 'maybe');
+        if (cue) lastStrong = i;
+      }
+    }
+  }
+  // NOT_NAMES holds days, months, subjects and role words. Months/seasons that are also first names are allowed through.
+  const NOT_NAMES_CAP = (lower, isFirst) => NOT_NAMES.has(lower) && !isFirst;
+  // Sentence openers that can precede a surname by accident ("However Martinez ...").
+  const sentenceStartFunctionWord = (l) => NOT_NAMES.has(l) || /^(?:also|then|next|after|before|during|today|tomorrow|yesterday|however|therefore|finally|meanwhile|later|soon|now|please|thanks|good|great|nice|well|yes|no|okay|ok)$/.test(l);
 
   const HDR_FIRST = /\b(first|given|preferred|nick)\s*name\b|\bf\s*name\b|^\s*(student\s+)?(first|given|preferred)\s*$/i;
   const HDR_LAST = /\b(last|family|sur)\s*name\b|\bl\s*name\b|^\s*(student\s+)?(surname|last)\s*$/i;
@@ -440,7 +641,8 @@
           const f = fC >= 0 ? tidy(row[fC] || '') : '', l = lC >= 0 ? tidy(row[lC] || '') : '';
           if ((f && looksLikeName(f)) || (l && looksLikeName(l))) {
             const pf = f ? parseName(f) : null;
-            det.addPerson({ first: pf ? pf.first || pf.last : null, last: l || null, middles: pf ? pf.middles : [], nick: pf && pf.nick }, 'column', 'high');
+            if (pf && pf.first && pf.last && !l) det.addPerson(pf, 'column', 'high'); // a whole name typed into the first-name column
+            else det.addPerson({ first: pf ? pf.first || pf.last : null, last: l || null, middles: pf ? pf.middles : [], nick: pf && pf.nick }, 'column', 'high');
           }
         }
         for (const c of fullCols) {
@@ -464,7 +666,15 @@
     const lastCols = [], firstCols = [];
     for (let c = 0; c < width; c++) {
       if (share(c, (v) => single(v) && isSurnameWord(v) && !WORD_SURNAMES.has(v.toLowerCase())) >= 0.7) lastCols.push(c);
-      else if (share(c, (v) => single(v) && FIRST_NAMES.has(v.toLowerCase())) >= 0.7) firstCols.push(c);
+      else if (share(c, (v) => single(v) && FIRST_NAMES.has(v.toLowerCase())) >= 0.6) firstCols.push(c);
+    }
+    // A column that is mostly first names but has no last-name column beside it: every word in it is a first name.
+    for (const fc of firstCols) {
+      if (lastCols.some((lc) => Math.abs(lc - fc) <= 3)) continue;
+      for (const r of rows) {
+        const f = tidy((r && r[fc]) || '');
+        if (f && single(f) && /^\p{Lu}/u.test(f) && f.length > 1 && !NOT_NAMES.has(f.toLowerCase())) det.addPerson({ first: f, last: null }, 'column', 'high');
+      }
     }
     for (const lc of lastCols) {
       const fc = firstCols.filter((c) => Math.abs(c - lc) <= 3).sort((a, b) => Math.abs(a - lc) - Math.abs(b - lc))[0];
@@ -518,6 +728,7 @@
     // second pass picks up "Xochitl Johnson" once Johnson is known from anywhere
     const knownLasts2 = new Set([...det.people.values()].filter((p) => p.last).map((p) => norm(p.last)));
     if (knownLasts2.size > knownLasts.size) for (const para of corpus.paragraphs) scanProse(para, det, knownLasts2);
+    corpus.paragraphs.forEach((para, i) => scanUnknown(para, det, corpus.paragraphs[i - 1]));
 
     for (const para of corpus.paragraphs) scanContacts(para, det, opts);
 
@@ -545,8 +756,15 @@
       }
     }
     const lastOfSomeoneElse = (w, p) => [...(lastWordOwners.get(norm(w)) || [])].some((o) => o !== p);
+    // An unfamiliar word that is already part of a name found another way is not listed twice.
+    const nameWords = new Set();
+    for (const p of people) {
+      if (p.candidate || p.loneLast) continue;
+      for (const w of [p.first, p.nick, p.last, ...p.middles, ...(p.last ? surnameParts(p.last) : [])]) if (w) nameWords.add(norm(w));
+    }
     const result = [];
     for (const p of people) {
+      if (p.candidate && !p.last && nameWords.has(norm(p.first))) continue;
       // Stray words found in the text that are really (half of) a known person's last name
       if (!p.title && [...p.sources].every((src) => src === 'text')) {
         if (p.loneLast && lastOfSomeoneElse(p.last, p)) continue;
@@ -560,7 +778,11 @@
       if (p.first && !p.last) {
         const owners = fulls.filter((f) => norm(f.first) === norm(p.first) || (f.nick && norm(f.nick) === norm(p.first)));
         if (owners.length) {
-          for (const o of owners) for (const s of p.sources) o.sources.add(s);
+          for (const o of owners) {
+            for (const s of p.sources) o.sources.add(s);
+            const rank = { high: 3, check: 2, maybe: 1 };
+            if (rank[p.confidence] > rank[o.confidence]) o.confidence = p.confidence;
+          }
           continue;
         }
       }
@@ -588,6 +810,24 @@
     return { people: result, contacts: [...det.contacts.values()] };
   }
 
+  /**
+   * Re-read finished output and list anything that still looks like a name.
+   * aliasWords: lowercase words used in code names (never reported). declined: norm()ed names the user unticked.
+   */
+  function findLeftovers(corpus, aliasWords, declined) {
+    const found = [];
+    const d = detect(corpus, '', null, { emails: false, phones: false, ids: false });
+    for (const p of d.people) {
+      if (p.confidence === 'maybe' && !p.loneLast && !p.candidate) continue; // a stray last name or an unfamiliar word is worth a second look
+      const words = [p.first, p.last].filter(Boolean).flatMap((x) => x.toLowerCase().match(/\p{L}+/gu) || []);
+      if (words.some((w) => aliasWords.has(w))) continue;
+      const n = displayName(p);
+      if (declined.has(norm(n)) || found.includes(n)) continue;
+      found.push(n);
+    }
+    return found;
+  }
+
   // "Mrs." gets a period, "Coach" and "Principal" don't
   const titleText = (t) => (TITLE_ABBR.has(String(t).toLowerCase()) ? t + '.' : t);
 
@@ -600,6 +840,12 @@
   function middleIsSurname(m) {
     const l = String(m).replace(/\.$/, '').toLowerCase();
     return l.length > 2 && SURNAMES.has(l) && !COMMON_WORD_NAMES.has(l);
+  }
+
+  /** An everyday word, or a surname that is also one: matched only when capitalized. */
+  function isWordLike(w) {
+    const l = foldPlain(String(w).toLowerCase());
+    return COMMON_WORDS.has(l) || NOT_NAMES.has(l) || WORD_SURNAMES.has(l) || COMMON_WORD_NAMES.has(l);
   }
 
   /** Every way a person might be written, with the token pieces each form contains. */
@@ -627,10 +873,15 @@
         }
         if (f.length > 1) add(f[0] + '. ' + L, 'initlast'); // "E. Johnson"
       }
-      add(L, 'last', true);
-      for (const part of parts) add(part, 'last', true);
-      for (const m of mids.filter(middleIsSurname)) add(m, 'last', true);
+      // A last name that is also an ordinary word (Park, Long, Smith) is only matched when capitalized.
+      const lastCareful = (w) => isWordLike(w);
+      add(L, 'last', lastCareful(L));
+      for (const part of parts) add(part, 'last', lastCareful(part));
+      for (const m of mids.filter(middleIsSurname)) add(m, 'last', lastCareful(m));
     }
+    // A middle name on its own ("Beth" for Mary Beth Smith) is how many students are called. Only for names we
+    // were told about (class list, key, name column, typed in), not guessed from running text.
+    if ([...(p.sources || [])].some((x) => x !== 'text')) for (const m of mids) if (m.replace(/\.$/, '').length > 2) add(m.replace(/\.$/, ''), 'midfirst', isWordLike(m));
     for (const f of firsts) {
       add(f, 'first', COMMON_WORD_NAMES.has(f.toLowerCase()));
       if (mids.length) add(f + ' ' + mids.join(' '), 'firstmid'); // "Emma Rose"
@@ -757,7 +1008,7 @@
       }
     }
     // Most specific first so "Emma Johnson" wins over "Emma".
-    const prio = { full: 0, lastfirst: 0, initlast: 0, firstmid: 0, first: 1, last: 2 };
+    const prio = { full: 0, lastfirst: 0, initlast: 0, firstmid: 0, first: 1, last: 2, midfirst: 3 };
     rules.sort((a, b) => prio[a.kind] - prio[b.kind]);
     const keyContacts = [];
     for (const c of contacts) {
@@ -842,6 +1093,6 @@
 
   global.FEngine = {
     norm, tidy, Matcher, parseName, detect, displayName, personForms, AliasBook,
-    buildSanitizePlan, buildRestoreMatcher, keyToCSV, parseKeyCSV, parseCSV, contextAround,
+    buildSanitizePlan, buildRestoreMatcher, findLeftovers, keyToCSV, parseKeyCSV, parseCSV, contextAround,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

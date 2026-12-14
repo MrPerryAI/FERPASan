@@ -125,6 +125,27 @@ def main():
     wordsur = sorted(surnames & words)
     # ...except the very common ones ("Smith", "Brown", "King"), which get a little more trust.
     bigsur = sorted(n for n in wordsur if count[n] >= 50000)
+    # A wider everyday-word list (SCOWL sizes 10-60, American and general English) used only to tell
+    # "a word we do not know" from "an ordinary word". Forms that can be built from a shorter word
+    # (plurals, -ed, -ing, -ly) are left out and rebuilt at lookup time; the rest is front-coded.
+    vocab = set()
+    for tier in ('10', '20', '35', '40', '50', '55', '60'):
+        for pre in ('english', 'american'):
+            vocab |= {w for w in tar_json('words.tgz', '%s-words-%s.json' % (pre, tier)) if w.isalpha() and w.islower() and len(w) > 1}
+    stems = (('s', ''), ('es', ''), ('ed', ''), ('ed', 'e'), ('ing', ''), ('ing', 'e'), ('ly', ''), ('ies', 'y'), ('ied', 'y'), ('d', ''))  # keep in sync with stemmed() in engine.js
+
+    def derivable(w):
+        return any(w.endswith(a) and len(w) - len(a) >= 3 and w[:len(w) - len(a)] + b in vocab and w[:len(w) - len(a)] + b != w for a, b in stems)
+
+    dictwords = sorted(w for w in vocab if not derivable(w))
+    digits = '0123456789abcdefghijklmnopqrstuvwxyz'
+    coded, prev = [], ''
+    for w in dictwords:
+        k = 0
+        while k < min(len(w), len(prev), 35) and w[k] == prev[k]:
+            k += 1
+        coded.append(digits[k] + w[k:])
+        prev = w
     first.difference_update({'the', 'and', 'for', 'you', 'her', 'his', 'she', 'him', 'unknown', 'unnamed', 'infant', 'baby', 'male', 'female', 'boy', 'girl', 'twin'})
 
     js = [
@@ -140,6 +161,7 @@ def main():
         '    bigsur: %s,' % json.dumps(' '.join(bigsur)),
         '    careful: %s,' % json.dumps(' '.join(careful)),
         '    common: %s,' % json.dumps(' '.join(common)),
+        '    dict: %s,' % json.dumps(' '.join(coded)),
         '    famous: %s,' % json.dumps('|'.join(n.strip() for n in FAMOUS if n.strip())),
         '  };',
         "})(typeof window !== 'undefined' ? window : globalThis);",

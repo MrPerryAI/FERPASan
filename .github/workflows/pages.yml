@@ -28,6 +28,15 @@ jobs:
       - name: Test name detection
         run: node tests/names.test.js
 
+      - name: Test the class list path and file formats
+        run: node tests/roster.test.js
+
+      - name: Test for silent name leaks
+        run: node tests/leak.test.js
+
+      - name: Check how many ordinary words get flagged
+        run: node tests/falsepos.test.js
+
       - name: Build both single-file editions
         run: node tools/build.mjs
 

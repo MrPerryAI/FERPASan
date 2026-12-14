@@ -95,13 +95,15 @@ Each student gets a code name like **Fluffy Unicorn 45**:
 
 ## How names are found
 
-1. **Your class list** (most accurate) and any **key** you loaded. Full names, first names, or last names on their own all work.
+1. **Your class list** (most accurate) and any **key** you loaded. Full names, first names, last names and middle names on their own all work. Names on the list are hidden whatever the casing (`jaxxon`, `JAXXON`), with accents or without (`José`, `Jose`), with straight or curly apostrophes, with a possessive (`Jaxxon's`), joined by underscores or dots (`Jaxxon_Essay.docx`), and when a long name is split across a hyphenated line break. The same replacements are applied to the file name of the finished file. Names that are also ordinary words (*Will*, *Hope*) are only hidden when capitalized, even on the list, so *I will go* stays as written.
 2. **Column headings** in spreadsheets and tables, such as "Student Name", "First Name", "Last Name", `Last_Name`, `LName` or "Parent/Guardian". If a table has no headings, a column that is mostly surnames is treated as a last-name column.
 3. **Ordinary sentences**, using built-in lists of about **9,000 first names** (US Social Security baby names plus other open datasets) and **25,000 last names** (US Census 2010). The tool also catches:
    - the last name after a first name ("Emma Johnson", "Maria de la Cruz")
    - titles ("Mrs. Okafor", "Dr. Patel", "Coach Davis")
    - gradebook order, anywhere in a line ("Johnson, Emma - 85%")
    - unfamiliar first names before a common last name ("Oluwaseun Adams")
+   - **words the lists have never seen.** Any word that is not ordinary English, not a place or school term, and not in the name lists ("Jaxxon", "Oluwaseun", "D'Andre") is offered for review, capitalized, ALL CAPS or lowercase. If it sits where a name goes ("Dear Jaxxon,", "Jaxxon turned in", "Student: Jaxxon", "Jaxxon's essay", a sign-off, the start of a gradebook line) it is ticked and tagged **Unfamiliar name**. Anywhere else it is listed unticked under **"Might be names"** as **Unfamiliar word**. The word list for "ordinary English" holds about 40,000 base words, and plurals, *-ed*, *-ing* and *-ly* forms are recognized from them.
+   - **everyday words used as names** (*Storm*, *Bishop*, *Ocean*, *Summer*), when something marks them as a person: a greeting, "turned in", "'s essay", a label such as "Student:", a capital in the middle of a sentence, or a surname right after them. These are unticked unless the position is a clear one.
 4. **Contact details:** email addresses, phone numbers, and student ID numbers (6–10 digits). Each can be turned off under **"Also hide…"**.
 
 ### Last names
@@ -124,7 +126,9 @@ It also knows what *isn't* a student:
 - place and school names: "New York", "Johnson County", "Wilson Elementary"
 - famous people and history-book titles ("Martin Luther King", "President Lincoln"), which are listed unchecked
 
-After making the files, the tool **re-reads the finished files** and lists anything that still looks like a name, including stray last names, so you can go back and add it.
+After making the files, the tool **re-reads the finished files** and lists anything that still looks like a name, including stray last names and unfamiliar words, so you can go back and add it. Words you left unticked on the review screen are not listed again.
+
+Because recall matters more than precision here, expect a few extra entries under "Might be names". In ordinary text with no student names, about 1 word in 100 is offered (proper nouns such as *Florence* or *Socratic*, brand names, and typos in lowercase text). Nothing is ticked by default in that case, so nothing in the text is changed unless you tick it.
 
 ## What it can't do (yet)
 
@@ -133,6 +137,9 @@ After making the files, the tool **re-reads the finished files** and lists anyth
 | Text inside **pictures**, screenshots or scanned pages | Reading pictures (OCR) would add roughly 15 MB to the file. The tool warns you when a file has pictures, so you can check them yourself. |
 | A PDF's **layout** | PDFs come out as a clean **.txt** file. That's what AI tools read best anyway. A scanned PDF has no text to read. |
 | Old **.doc / .xls / .ppt** files | These old binary formats can't be edited safely in a browser. Use *File → Save As* to make a .docx/.xlsx/.pptx (the tool shows you how). For Google Docs, use *File → Download → Microsoft Word*. |
+| A student whose name is also an everyday word (*Summer*, *Major*, *Storm*) with nothing around it that marks a person, such as "Summer is a 9th grader" | Without the class list the tool cannot tell *Summer* the student from *summer* the season, so it only catches these in clear positions. Add the names to your class list or under "Missed someone?". |
+| Names inside files that are embedded in another file | A chart in a .pptx or .docx can carry its own small Excel workbook, and Word can carry attached files. Those embedded files are not opened. Check them yourself. |
+| Letter-spaced or image-like text | A name drawn with spaces between letters ("J a m a a l") or split by a PDF's layout into pieces that are not on the same line is not recognized. |
 | Perfection | **Always skim the sanitized file before you share it.** This tool helps you follow FERPA, but it is not legal advice. |
 
 ---
@@ -154,8 +161,12 @@ js/app.js              The screens and buttons
 vendor/pdfjs/          pdf.js 3.11 legacy build (Apache-2.0)
 vendor/fonts/          DotGothic16, Latin subset (SIL OFL), FERPA-san Edition only
 tools/build.mjs        Bundles everything into the two single-file editions
-tools/build-names.py   Downloads the public datasets and regenerates js/names-big.js
+tools/build-names.py   Downloads the public datasets and regenerates js/names-big.js (name lists and the everyday-word list)
 tests/names.test.js    Regression tests for name detection (run with node, no dependencies)
+tests/leak.test.js     Leak validation: about 250 invented names x realistic teacher text. Fails on any name that is neither replaced nor flagged
+tests/roster.test.js   Class list path: casing, accents, apostrophes, split runs in .docx/.pptx/.xlsx, text, CSV, PDF text
+tests/falsepos.test.js Noise check: how many ordinary words are offered for review in text with no names
+tests/minidom.js       A tiny XML DOM so the Office tests run in plain node
 site/index.html        The GitHub Pages landing page with the download buttons
 .github/workflows/     Builds both editions and deploys the site on every push to main
 ```
@@ -166,6 +177,9 @@ site/index.html        The GitHub Pages landing page with the download buttons
 node tools/build.mjs          # writes both editions
 python3 tools/build-names.py  # only if you want to refresh the name lists
 node tests/names.test.js      # name-detection tests
+node tests/leak.test.js       # leak validation (about a minute); add --report for the per-context table
+node tests/roster.test.js     # class list and file-format tests
+node tests/falsepos.test.js   # noise check; add --list to see the words
 ```
 
 Commit the rebuilt `FERPA-Sanitizer*.html` files along with your changes. The **Build and deploy** workflow runs the tests and rebuilds them on every push and pull request, and fails if a test fails or the committed copies are out of date. On `main` it then publishes the landing page and both editions to GitHub Pages.

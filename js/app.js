@@ -240,7 +240,10 @@
     const on = !state.off.has(p.id);
     const src = ['roster', 'key', 'manual', 'column', 'text'].filter((s) => p.sources.has(s));
     const tags = src.slice(0, 2).map((s) => `<span class="tag ${SOURCE_TAGS[s][0]}">${SOURCE_TAGS[s][1]}</span>`).join('');
-    const check = p.confidence === 'check' ? '<span class="tag tag-check" title="This is also an everyday word. Make sure it\'s a person.">Double-check</span>'
+    const check = p.candidate ? (p.confidence === 'check'
+        ? '<span class="tag tag-check" title="Not in the built-in name lists, but it sits where a name would go. Make sure it is a person.">Unfamiliar name</span>'
+        : '<span class="tag tag-check" title="Not in the built-in name lists. Check it if this is a student, parent or teacher.">Unfamiliar word</span>')
+      : p.confidence === 'check' ? '<span class="tag tag-check" title="This is also an everyday word. Make sure it\'s a person.">Double-check</span>'
       : p.confidence !== 'maybe' ? ''
       : p.famous ? '<span class="tag tag-check" title="Looks like a famous person or book character, not a student.">Famous?</span>'
       : p.loneLast ? '<span class="tag tag-check" title="A last name on its own. Check it if this is a student or parent.">Last name?</span>' : '';
@@ -281,7 +284,7 @@
       : "We didn't find any names. If your files do have names, paste your class list on the first screen, or add names below.";
     $('groups').innerHTML =
       (sure.length ? group('People', '', sure.map(personRow), 'people') : '') +
-      group('Might be names — please check', 'Last names on their own (like “Ramirez”), everyday words (like “Will” or “Grace”), and famous people. Check the ones that are your students or parents.', maybe.map(personRow), 'maybe') +
+      group('Might be names — please check', 'Last names on their own (like “Ramirez”), words the tool does not recognise, everyday words (like “Will” or “Grace”), and famous people. Check the ones that are your students or parents.', maybe.map(personRow), 'maybe') +
       group('Emails, phone numbers &amp; IDs', '', state.contacts.map(contactRow), 'contacts') +
       (!state.people.length && !state.contacts.length ? '<div class="empty">No names found yet.</div>' : '');
     applyFilter();
@@ -373,7 +376,7 @@
       state.results = [];
       for (const f of state.files.filter((x) => x.status === 'ready')) {
         const { blob, count } = await O.rewrite(f.doc, plan.matcher, { scrubAuthor: $('opt-author').checked });
-        state.results.push({ name: O.outputName(f.doc.name, 'sanitized', f.doc.type.outExt), blob, count, media: f.doc.media });
+        state.results.push({ name: O.outputName(f.doc.name, 'sanitized', f.doc.type.outExt, plan.matcher), blob, count, media: f.doc.media });
       }
       await leftoverCheck(people);
       renderResults();
@@ -400,15 +403,7 @@
     for (const r of state.results) {
       try {
         const doc = await O.openFile(new File([r.blob], r.name));
-        const d = E.detect(doc.corpus, '', null, { emails: false, phones: false, ids: false });
-        for (const p of d.people) {
-          if (p.confidence === 'maybe' && !p.loneLast) continue; // a stray last name is worth a second look
-          const words = [p.first, p.last].filter(Boolean).flatMap((x) => x.toLowerCase().match(/\p{L}+/gu) || []);
-          if (words.some((w) => aliasWords.has(w))) continue;
-          const n = E.displayName(p);
-          if (declined.has(E.norm(n)) || found.includes(n)) continue;
-          found.push(n);
-        }
+        for (const n of E.findLeftovers(doc.corpus, aliasWords, declined)) if (!found.includes(n)) found.push(n);
       } catch (e) { /* the check is a bonus; never block the download */ }
     }
     state.leftovers = found;
@@ -575,7 +570,7 @@
       try {
         const doc = await O.openFile(file);
         const { blob, count } = await O.rewrite(doc, m, {});
-        const name = O.outputName(file.name.replace(/-sanitized(?=\.[^.]+$)/, ''), 'restored', doc.type.outExt);
+        const name = O.outputName(file.name.replace(/-sanitized(?=\.[^.]+$)/, ''), 'restored', doc.type.outExt, m);
         li.querySelector('.fname').textContent = name;
         li.querySelector('.fsub').textContent = `${count} name${count === 1 ? '' : 's'} put back`;
         say('cheer', `Done! I put ${plural(count, 'name')} back into "${name}".`, 'restore');
