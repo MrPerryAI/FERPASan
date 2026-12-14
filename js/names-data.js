@@ -125,6 +125,61 @@
     congress senate constitution democrat republican christian muslim jewish catholic buddhist hindu bible quran
   `));
 
+  // Capitalized words that are neither names nor in the dictionary: countries, nationalities, languages,
+  // religions, holidays, school tools. Used only to avoid listing them as "Might be names".
+  const PROPER_NOUNS = new Set(split(`
+    afghanistan albania algeria angola argentina armenia austria azerbaijan bahamas bahrain bangladesh barbados belarus
+    belgium belize benin bhutan bolivia bosnia botswana brazil brunei bulgaria burkina burundi cambodia cameroon chad
+    chile colombia congo croatia cuba cyprus czechia denmark djibouti dominica ecuador eritrea estonia eswatini ethiopia
+    fiji finland gabon gambia ghana grenada guatemala guinea guyana haiti honduras hungary iceland indonesia iran iraq
+    jamaica jordan kazakhstan kenya kosovo kuwait kyrgyzstan laos latvia lebanon lesotho liberia libya liechtenstein
+    lithuania luxembourg madagascar malawi malaysia maldives mali malta mauritania mongolia montenegro morocco
+    mozambique myanmar namibia nepal netherlands nicaragua niger nigeria norway oman pakistan palestine panama paraguay
+    peru philippines portugal qatar romania rwanda samoa senegal serbia singapore slovakia slovenia somalia sudan suriname
+    sweden switzerland syria taiwan tajikistan tanzania thailand togo tonga trinidad tunisia turkey turkmenistan uganda
+    ukraine uruguay uzbekistan vanuatu venezuela vietnam yemen zambia zimbabwe usa uk uae
+    afghan albanian algerian american argentine armenian asian australian austrian bangladeshi belgian bolivian
+    brazilian british bulgarian burmese cambodian canadian chilean chinese colombian cuban czech danish dominican dutch
+    ecuadorian egyptian english eritrean ethiopian european filipino finnish french german ghanaian greek guatemalan
+    haitian hawaiian honduran hungarian icelandic indian indonesian iranian iraqi irish israeli italian jamaican
+    japanese jordanian kenyan korean kurdish laotian latino latina latinx lebanese liberian libyan lithuanian malaysian
+    mexican mongolian moroccan nepali nicaraguan nigerian norwegian pakistani palestinian panamanian peruvian polish
+    portuguese romanian russian rwandan salvadoran samoan saudi scottish senegalese serbian singaporean slovak somali
+    spanish sudanese swedish swiss syrian taiwanese tanzanian thai tongan turkish ugandan ukrainian venezuelan
+    vietnamese welsh yemeni zimbabwean arabic hebrew hindi urdu punjabi bengali tamil telugu mandarin cantonese
+    swahili yoruba igbo amharic tagalog farsi persian pashto somali hmong navajo cherokee lakota sioux apache cheyenne
+    comanche iroquois mohawk seminole choctaw cree inuit
+    christian christianity catholic protestant baptist methodist lutheran presbyterian orthodox mormon muslim islam
+    islamic jewish judaism hindu hinduism buddhist buddhism sikh sikhism
+    thanksgiving christmas easter halloween hanukkah kwanzaa diwali ramadan eid passover valentine valentines
+    juneteenth veterans memorial labor columbus
+    asia africa europe antarctica oceania atlantic pacific arctic mediterranean caribbean sahara amazon nile mississippi
+    missouri colorado hudson appalachian rockies himalayas alps andes everest
+    mesopotamia egypt rome roman greece greek byzantine ottoman aztec inca maya mayan mughal ming qing tang
+    renaissance reformation confederacy confederate union yankee yankees republican democrat federalist whig
+    gettysburg yorktown versailles waterloo normandy pearl harbor hiroshima nagasaki auschwitz
+    google gmail docs sheets slides classroom drive meet teams onedrive sharepoint seesaw clever powerschool infinite
+    skyward aeries canva padlet flipgrid nearpod gimkit blooket edpuzzle khan ixl iready nwea mclass istation
+    wikipedia facebook twitter reddit pinterest whatsapp discord roblox minecraft fortnite netflix spotify
+    china mexico canada greece rome egypt india japan korea russia france spain germany england britain ireland scotland
+    roman romans greek greeks egyptian egyptians persian persians mongol mongols viking vikings aztecs incas mayans
+    pythagorean euphrates tigris nile indus yangtze ganges danube rhine thames seine volga jordan
+    independence confederation confederacy constitution amendment revolution reconstruction emancipation proclamation
+    parliament congress senate cabinet empire dynasty republic
+    pyramids sphinx colosseum parthenon acropolis stonehenge
+    mississippi missouri ohio hudson rio grande sierra rockies appalachians
+    ok okay etc
+  `));
+
+  // Short all-caps words that are school or office jargon, not names.
+  const ACRONYMS = new Set(split(`
+    iep ieps ell esl ela eld sped gpa sat act psat ap ib ged fafsa ferpa hipaa ada rti pbis mtss sel stem steam fcat
+    staar star map nwea dibels iready ixl pta pto sro sbac parcc cogat naep pe ot pt slp asl ccss cc rsvp fyi asap
+    tbd tba eta faq pdf doc docx xls xlsx csv ppt pptx url usa uk us un eu nato nasa fbi cia dna rna atp ph tv dvd cd
+    usb wifi lol omg ok am pm ad bc bce ce mph rpm cm mm km kg ml mg etc est cst mst pst edt cdt mdt pdt gmt utc id
+    ssn dob ps pps mla apa cer race tpcastt lea sea dpi doe ed hs ms es
+  `));
+
   // Honorifics that usually precede an adult's last name.
   const HONORIFICS = ['Mr', 'Mrs', 'Ms', 'Miss', 'Mx', 'Dr', 'Coach', 'Prof', 'Professor', 'Principal', 'Doctor', 'Nurse', 'Officer',
     'Pastor', 'Reverend', 'Rev', 'President', 'General', 'Senator', 'Governor', 'Captain', 'Colonel', 'Sergeant', 'Sgt', 'Queen', 'Sir', 'Lord', 'Lady', 'Saint'];
@@ -165,7 +220,21 @@
   const words = (s) => (s ? s.split(' ') : []);
   for (const w of words(big.careful)) COMMON_WORD_NAMES.add(w);
 
+  // Everyday words, wider than COMMON_WORDS: decoded from the front-coded list in names-big.js.
+  const DICT = new Set();
+  {
+    let prev = '';
+    for (const e of (big.dict || '').split(' ')) {
+      if (!e) continue;
+      prev = prev.slice(0, parseInt(e[0], 36)) + e.slice(1);
+      DICT.add(prev);
+    }
+  }
+
   global.FNames = {
+    DICT,
+    PROPER_NOUNS,
+    ACRONYMS,
     FIRST_NAMES: new Set([...FIRST_NAMES.map((n) => n.toLowerCase()), ...words(big.first)]),
     SURNAMES: new Set(words(big.surnames)),
     WORD_SURNAMES: new Set(words(big.wordsur)),

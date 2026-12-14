@@ -49,8 +49,8 @@
 
   const RICH = new Set(['t', 'delText', 'instrText']);
   const ANCHORS = new Set(['p', 'si', 'is', 'rPh', 'text']);
-  const PLAIN_LEAVES = new Set(['f', 'definedName', 'text', 'lpstr', 'bstr']);
-  const ATTRS = new Set(['descr', 'title', 'tooltip', 'author']);
+  const PLAIN_LEAVES = new Set(['f', 'definedName', 'text', 'author', 'lpstr', 'lpwstr', 'bstr']);
+  const ATTRS = new Set(['descr', 'title', 'tooltip', 'author', 'displayName']);
   const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 
   function parseXml(str) {
@@ -90,6 +90,7 @@
   function plainTargets(doc, partName) {
     const els = [], attrs = [];
     const isProps = /^docProps\//.test(partName);
+    const isCustomXml = /^customXml\//.test(partName); // data behind Word content controls: a second copy of what is on the page
     const isChart = /charts?\//.test(partName);
     const isPivot = /pivotCache/.test(partName);
     const isWorkbook = /workbook\.xml$/.test(partName);
@@ -99,7 +100,8 @@
       const el = all[i];
       const ln = el.localName;
       if (isLeaf(el) && el.textContent) {
-        if (isProps && el !== doc.documentElement && (/core\.xml$/.test(partName) || ['lpstr', 'bstr', 'Company', 'Manager'].includes(ln))) els.push(el);
+        if (isProps && el !== doc.documentElement && (/core\.xml$/.test(partName) || ['lpstr', 'lpwstr', 'bstr', 'Company', 'Manager'].includes(ln))) els.push(el);
+        else if (isCustomXml && el !== doc.documentElement) els.push(el);
         else if (PLAIN_LEAVES.has(ln) && !RICH.has(ln)) els.push(el);
         else if (ln === 'v' && (isChart || (isSheet && el.parentNode && el.parentNode.getAttribute('t') === 'str'))) els.push(el);
       }
@@ -336,9 +338,11 @@
     return { blob: await zip.toBlob(doc.type.mime), count };
   }
 
-  function outputName(name, suffix, newExt) {
+  /** Name for the finished file. File names often hold a student's name ("Jaxxon_Essay.docx"), so the same replacements apply. */
+  function outputName(name, suffix, newExt, matcher) {
     const ext = extOf(name);
-    const base = ext ? name.slice(0, -(ext.length + 1)) : name;
+    let base = ext ? name.slice(0, -(ext.length + 1)) : name;
+    if (matcher) base = matcher.replace(base).text;
     return base + '-' + suffix + (newExt || ext ? '.' + (newExt || ext) : '');
   }
 
